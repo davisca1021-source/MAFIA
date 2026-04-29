@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>마피아 게임 - 8인 프로토타입</title>
+    <style>
+        body { font-family: 'Malgun Gothic', sans-serif; background-color: #2c3e50; color: #ecf0f1; text-align: center; margin: 0; padding: 20px; }
+        #game-container { max-width: 700px; margin: 0 auto; background: rgba(0,0,0,0.5); padding: 20px; border-radius: 15px; }
+        h1 { color: #e74c3c; }
+        .phase-box { background: rgba(255,255,255,0.1); padding: 15px; border-radius: 10px; margin-bottom: 20px; }
+        .time-count { font-size: 1.5em; font-weight: bold; color: #f1c40f; }
+        .status-msg { margin: 10px 0; font-style: italic; color: #bdc3c7; }
+        
+        #player-list { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 20px; }
+        .player-card { border: 2px solid #7f8c8d; background: #34495e; padding: 15px; border-radius: 10px; transition: 0.2s; position: relative;}
+        .player-card.alive:hover { border-color: #3498db; cursor: pointer;}
+        .player-card.dead { opacity: 0.5; background: #95a5a6; border-color: #7f8c8d; text-decoration: line-through; }
+        .player-card.mafia { border-color: #e74c3c; }
+        .player-card.selected { border-color: #f1c40f; box-shadow: 0 0 10px #f1c40f;}
+        
+        .role-hidden { background-color: #2c3e50; padding: 5px 10px; border-radius: 5px; color: #2c3e50; user-select: none; }
+        .role-visible { background-color: #ff9900; color: white; padding: 5px 10px; border-radius: 5px; }
+
+        #action-area { margin-top: 20px; }
+        button { margin: 10px 5px; padding: 12px 25px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.2s; font-size: 1em;}
+        button:hover { transform: translateY(-2px); }
+        .btn-main { background-color: #e74c3c; color: white; }
+        .btn-sub { background-color: #95a5a6; color: white; }
+        .btn-ability { background-color: #3498db; color: white; }
+
+        /* 가짜 채팅창 스타일 */
+        #sim-chat { height: 150px; overflow-y: scroll; background: #222; border-radius: 5px; text-align: left; padding: 10px; margin-bottom: 10px; }
+        .chat-msg { margin: 3px 0; }
+        .chat-mafia { color: #e74c3c; font-weight: bold;}
+        .chat-citizen { color: #3498db; }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        <h1>🔍 마피아 게임 🔎</h1>
+        
+        <div id="setup-section">
+            <h2>게임 시작 준비</h2>
+            <p>플레이어 8명을 등록하세요.</p>
+            <input type="text" id="new-player-name" placeholder="플레이어 이름">
+            <button class="btn-main" onclick="addPlayer()">등록</button>
+            <button id="start-btn" class="btn-ability" onclick="startGame()" style="display:none;">8인 게임 시작</button>
+            <div id="setup-list" style="margin-top:20px; color:#bdc3c7;"></div>
+        </div>
+
+        <div id="game-section" style="display:none;">
+            <div class="phase-box">
+                <div id="current-phase">방명록 확인 중...</div>
+                <div id="timer" class="time-count"></div>
+                <div id="status-message" class="status-msg"></div>
+            </div>
+
+            <div id="sim-chat-area" style="display:none;">
+                <div id="sim-chat"></div>
+            </div>
+
+            <div id="player-list">
+                </div>
+
+            <div id="action-area">
+                </div>
+        </div>
+    </div>
+
+    <script>
+        let players = [];
+        let timerId = null;
+        let timeLeft = 0;
+        let gameActive = false;
+        let currentPhase = 'wait'; // wait, discuss, vote, night
+        let targetPlayerId = null; // 타겟 선택용
+
+        // 밤 행동 저장
+        let nightActions = { mafiaTarget: null, policeInvestigate: null, doctorSave: null };
+
+        // 설정 함수
+        function addPlayer() {
+            const nameInput = document.getElementById('new-player-name');
+            const name = nameInput.value.trim();
+            if(name && players.length < 8) {
+                players.push({ id: players.length, name: name, role: null, alive: true, votes: 0 });
+                nameInput.value = '';
+                updateSetupList();
+            }
+            if(players.length === 8) {
+                document.getElementById('start-btn').style.display = 'inline-block';
+            }
+        }
+
+        function updateSetupList() {
+            document.getElementById('setup-list').innerText = players.map(p => p.name).join(', ');
+        }
+
+        // 게임 핵심 로직
+        function startGame() {
+            if(players.length < 8) return;
+            document.getElementById('setup-section').style.display = 'none';
+            document.getElementById('game-section').style.display = 'block';
+            gameActive = true;
+            assignRoles();
+            renderPlayers(true); // 처음엔 직업 공개
+            addChatMsg('system', '8인 게임이 시작되었습니다. 각자의 직업을 확인하세요!');
+            
+            // 3초 뒤에 밤으로 시작
+            setTimeout(startNightPhase, 3000);
+        }
+
+        function assignRoles() {
+            // 마피아 2, 경찰 1, 의사 1, 무직 4
+            let rolePool = ['mafia', 'mafia', 'police', 'doctor', 'unemployed', 'unemployed', 'unemployed', 'unemployed'];
+            rolePool.sort(() => Math.random() - 0.5); // 랜덤 셔플
+            
+            players.forEach((player, i) => {
+                player.role = rolePool[i];
+            });
+        }
+
+        function renderPlayers(showRoles) {
+            const list = document.getElementById('player-list');
+            list.innerHTML = '';
+            
+            players.forEach(p => {
+                const card = document.createElement('div');
+                card.id = `p-${p.id}`;
+                card.className = `player-card ${p.alive ? 'alive' : 'dead'}`;
+                
+                // 직업 표시 로직 (승리 후나 시작 때만 공개)
+                let roleSpan = '';
+                if(showRoles || !p.alive || (gameActive && p.role === 'mafia' && currentPhase === 'night')) {
+                    roleSpan = `<span class="role-visible">${p.role}</span>`;
+                } else {
+                    roleSpan = `<span class="role-hidden">SECRET</span>`;
+                }
+
+                card.innerHTML = `<h3>${p.name}</h3><div>${roleSpan}</div>`;
+                
+                if(gameActive && p.alive && (currentPhase === 'vote' || currentPhase === 'night')) {
+                    card.onclick = () => selectTarget(p.id);
+                }
+                
+                list.appendChild(card);
+            });
+        }
+
+        // 공통 타이머 함수
+        function startTimer(seconds, onTick, onComplete) {
+            clearInterval(timerId);
+            timeLeft = seconds;
+            document.getElementById('timer').innerText = seconds;
+            onTick(timeLeft);
+            
+            timerId = setInterval(() => {
+                timeLeft--;
+                document.getElementById('timer').innerText = timeLeft;
+                onTick(timeLeft);
+                if(timeLeft <= 0) {
+                    clearInterval(timerId);
+                    onComplete();
+                }
+            }, 1000);
+        }
+
+        function clearUI() {
+            document.getElementById('action-area').innerHTML = '';
+            document.getElementById('status-message').innerText = '';
+            targetPlayerId = null;
+            renderPlayers(false);
+        }
+
+        // --- 낮 단계 ---
+        function startDayPhase() {
+            if(!checkVictory()) return;
+            currentPhase = 'discuss';
+            clearUI();
+            document.getElementById('current-phase').innerText = '낮: 다 같이 토론 시간 (3분)';
+            renderPlayers(false);
+
+            // 가짜 채팅창 띄움
+            document.getElementById('sim-chat-area').style.display = 'block';
+            addChatMsg('system', '낮이 되었습니다. 3분간 토론 후 투표합니다.');
+
+            startTimer(180, (t) => { // 180초 = 3분
+                if(t % 30 === 0 && t > 0) addChatMsg('citizen', `${t}초 남았습니다!`);
+            }, startVotingPhase);
+        }
+
+        // --- 투표 단계 ---
+        function startVotingPhase() {
+            if(!checkVictory()) return;
+            currentPhase = 'vote';
+            clearUI();
+            document.getElementById('current-phase').innerText = '투표 시간 (30초)';
+            document.getElementById('status-message').innerText = '마피아로 의심되는 플레이어를 클릭하세요!';
+            document.getElementById('sim-chat-area').style.display = 'none'; // 채팅창 숨김
+            renderPlayers(false);
+
+            players.forEach(p => p.votes = 0); // 투표 초기화
+
+            startTimer(30, (t) => {}, () => {
+                applyVotingResult();
+                startNightPhase();
+            });
+        }
+
+        function selectTarget(id) {
+            targetPlayerId = id;
+            document.querySelectorAll('.player-card').forEach(c => c.classList.remove('selected'));
+            document.getElementById(`p-${id}`).classList.add('selected');
+        }
+
+        function applyVotingResult() {
+            if(targetPlayerId !== null) {
+                players[targetPlayerId].alive = false;
+                addChatMsg('system', `${players[targetPlayerId].name}님이 투표로 처형되었습니다. (${players[targetPlayerId].role})`);
+            } else {
+                addChatMsg('system', '아무도 투표하지 않았습니다.');
+            }
+        }
+
+        // --- 밤 단계 ---
+        function startNightPhase() {
+            if(!checkVictory()) return;
+            currentPhase = 'night';
+            clearUI();
+            document.getElementById('current-phase').innerText = '밤: 직업 행동 시간 (1분)';
+            addChatMsg('system', '밤이 되었습니다. 마피아는 공격 대상을, 의사는 살릴 대상을, 경찰은 조사할 대상을 1분 내에 선택하세요.');
+            renderPlayers(false);
+
+            // 마피아에게 동료가 누구인지 밤에만 보여줌
+            players.filter(p => p.role === 'mafia' && p.alive).forEach(m => {
+                document.getElementById(`p-${m.id}`).classList.add('mafia');
+            });
+
+            // 각 직업 전용 확인 버튼 생성 (로컬 프로토타입용)
+            createNightButtons();
+
+            startTimer(60, (t) => {}, applyNightResults);
+        }
+
+        function createNightButtons() {
+            const area = document.getElementById('action-area');
+            area.innerHTML = '<p>(이 버전은 한 기기로 플레이하므로, 각 직업 차례에만 플레이어를 클릭하세요)</p>';
+            
+            // 마피아 공격 버튼
+            const mafia = players.find(p => p.role === 'mafia' && p.alive);
+            if(mafia) area.innerHTML += `<button class="btn-main" onclick="mafiaAction()">마피아 타겟 확인</button>`;
+            
+            // 의사 세이브 버튼
+            const doctor = players.find(p => p.role === 'doctor' && p.alive);
+            if(doctor) area.innerHTML += `<button class="btn-ability" onclick="doctorAction()">의사 세이브 확인</button>`;
+            
+            // 경찰 조사 버튼
+            const police = players.find(p => p.role === 'police' && p.alive);
+            if(police) area.innerHTML += `<button class="btn-sub" onclick="policeAction()">경찰 조사 확인</button>`;
+        }
+
+        function mafiaAction() {
+            if(currentPhase !== 'night' || targetPlayerId === null) return;
+            nightActions.mafiaTarget = targetPlayerId;
+            document.getElementById('status-message').innerText = `마피아 타겟: ${players[targetPlayerId].name}`;
+        }
+        function doctorAction() {
+            if(currentPhase !== 'night' || targetPlayerId === null) return;
+            nightActions.doctorSave = targetPlayerId;
+            document.getElementById('status-message').innerText = `의사 세이브 타겟: ${players[targetPlayerId].name}`;
+        }
+        function policeAction() {
+            if(currentPhase !== 'night' || targetPlayerId === null) return;
+            nightActions.policeInvestigate = targetPlayerId;
+            const target = players[targetPlayerId];
+            document.getElementById('status-message').innerText = `조사 결과: ${target.name}님은 ${target.role === 'mafia' ? '마피아' : '시민'}입니다.`;
+        }
+
+        function applyNightResults() {
+            let killTarget = nightActions.mafiaTarget;
+            let saveTarget = nightActions.doctorSave;
+
+            if(killTarget !== null && killTarget !== saveTarget) {
+                players[killTarget].alive = false;
+                addChatMsg('system', `밤사이에 ${players[killTarget].name}님이 마피아의 공격을 받고 사망했습니다.`);
+            } else if(killTarget !== null && killTarget === saveTarget) {
+                addChatMsg('system', '의사가 마피아의 공격을 성공적으로 막았습니다!');
+            } else {
+                addChatMsg('system', '밤사이에 아무도 죽지 않았습니다.');
+            }
+
+            // 초기화 후 낮으로
+            nightActions = { mafiaTarget: null, policeInvestigate: null, doctorSave: null };
+            setTimeout(startDayPhase, 3000);
+        }
+
+        // --- 승리 조건 체크 ---
+        function checkVictory() {
+            const mafiaCount = players.filter(p => p.alive && p.role === 'mafia').length;
+            const citizenCount = players.filter(p => p.alive && p.role !== 'mafia').length;
+
+            if(mafiaCount === 0) {
+                endGame('시민팀');
+                return false;
+            }
+            if(mafiaCount >= citizenCount) {
+                endGame('마피아팀');
+                return false;
+            }
+            return true;
+        }
+
+        function endGame(winner) {
+            gameActive = false;
+            clearInterval(timerId);
+            clearUI();
+            document.getElementById('current-phase').innerText = '게임 종료';
+            document.getElementById('status-message').innerHTML = `<b style="font-size:2em; color:#f1c40f;">${winner} 승리! 🎉</b>`;
+            renderPlayers(true); // 모든 직업 공개
+        }
+
+        // 가짜 채팅창 함수
+        function addChatMsg(type, msg) {
+            const chat = document.getElementById('sim-chat');
+            const msgDiv = document.createElement('div');
+            msgDiv.className = `chat-msg chat-${type}`;
+            if(type === 'system') msgDiv.style.color = '#fff';
+            msgDiv.innerHTML = `[${type.toUpperCase()}] ${msg}`;
+            chat.appendChild(msgDiv);
+            chat.scrollTop = chat.scrollHeight;
+        }
+
+    </script>
+</body>
+</html>
